@@ -221,6 +221,15 @@ fn next_track(app: &mut AppState) {
     if app.library.is_empty() {
         return;
     }
+    // If there's a queued track (Shift+Enter), play that first.
+    if let Some(queued_idx) = app.play_next_queue.pop_front() {
+        if queued_idx < app.library.len() {
+            app.player.current_index = Some(queued_idx);
+            app.player.position_secs = 0.0;
+            app.player.seek_to = None;
+            return;
+        }
+    }
     let vis = visible_track_indices(app);
     if vis.is_empty() {
         return;
@@ -283,6 +292,130 @@ fn enter_play_selected(app: &mut AppState) {
     }
 }
 
+/// Enqueue the selected track to play after the current one finishes (Shift+Enter).
+fn enqueue_play_next(app: &mut AppState) {
+    let vis = visible_track_indices(app);
+    if vis.is_empty() {
+        return;
+    }
+    let st = app.selected_track.min(vis.len() - 1);
+    let idx = vis[st];
+    if let Some(t) = app.library.get(idx) {
+        app.play_next_queue.push_back(idx);
+        let pos = app.play_next_queue.len();
+        set_toast(app, format!("Queued #{pos}: {}", t.title));
+    }
+}
+
+/// Play the selected track from the queue panel and remove it from the queue.
+fn play_from_queue(app: &mut AppState) {
+    let sel = app.selected_queue_track;
+    if sel >= app.play_next_queue.len() {
+        return;
+    }
+    let lib_idx = app.play_next_queue.remove(sel).unwrap();
+    if let Some(t) = app.library.get(lib_idx) {
+        app.player.current_index = Some(lib_idx);
+        app.player.duration_secs = t.duration_secs as f64;
+        app.player.position_secs = 0.0;
+        app.player.seek_to = None;
+        app.player.is_playing = true;
+    }
+    // Clamp selection after removal.
+    let ql = app.play_next_queue.len();
+    if ql > 0 {
+        app.selected_queue_track = sel.min(ql - 1);
+    } else {
+        app.selected_queue_track = 0;
+    }
+}
+
+/// Remove the selected track from the queue (c key).
+fn remove_queue_track(app: &mut AppState) {
+    let sel = app.selected_queue_track;
+    if sel >= app.play_next_queue.len() {
+        return;
+    }
+    let lib_idx = app.play_next_queue.remove(sel).unwrap();
+    if let Some(t) = app.library.get(lib_idx) {
+        set_toast(app, format!("Removed: {}", t.title));
+    }
+    let ql = app.play_next_queue.len();
+    if ql > 0 {
+        app.selected_queue_track = sel.min(ql - 1);
+    } else {
+        app.selected_queue_track = 0;
+    }
+}
+
+/// Swap the selected queue entry one position up (Shift+Up in queue panel).
+fn move_queue_up(app: &mut AppState) {
+    let sel = app.selected_queue_track;
+    if sel == 0 || app.play_next_queue.len() < 2 {
+        return;
+    }
+    app.play_next_queue.swap(sel, sel - 1);
+    app.selected_queue_track = sel - 1;
+}
+
+/// Swap the selected queue entry one position down (Shift+Down in queue panel).
+fn move_queue_down(app: &mut AppState) {
+    let sel = app.selected_queue_track;
+    let ql = app.play_next_queue.len();
+    if ql < 2 || sel >= ql - 1 {
+        return;
+    }
+    app.play_next_queue.swap(sel, sel + 1);
+    app.selected_queue_track = sel + 1;
+}
+
+/// Move the selected track one position up in the library (Shift+Up).
+/// Disabled while a search filter is active (order would be confusing).
+fn move_track_up(app: &mut AppState) {
+    if !app.filtered_indices.is_empty() {
+        return; // reorder disabled during search
+    }
+    let sel = app.selected_track;
+    if sel == 0 || app.library.len() < 2 {
+        return;
+    }
+    let above = sel - 1;
+    app.library.swap(sel, above);
+    // Keep current_index pointing at the same track after the swap.
+    if let Some(ref mut ci) = app.player.current_index {
+        if *ci == sel {
+            *ci = above;
+        } else if *ci == above {
+            *ci = sel;
+        }
+    }
+    app.selected_track = above;
+}
+
+/// Move the selected track one position down in the library (Shift+Down).
+/// Disabled while a search filter is active.
+fn move_track_down(app: &mut AppState) {
+    if !app.filtered_indices.is_empty() {
+        return; // reorder disabled during search
+    }
+    let sel = app.selected_track;
+    let len = app.library.len();
+    if len < 2 || sel >= len - 1 {
+        return;
+    }
+    let below = sel + 1;
+    app.library.swap(sel, below);
+    // Keep current_index pointing at the same track after the swap.
+    if let Some(ref mut ci) = app.player.current_index {
+        if *ci == sel {
+            *ci = below;
+        } else if *ci == below {
+            *ci = sel;
+        }
+    }
+    app.selected_track = below;
+}
+
 fn recompute_folder_counts(app: &mut AppState) {
     let now = Instant::now();
     for folder in &mut app.library_folders {
@@ -336,20 +469,69 @@ pub fn trigger_rescan(state: &Arc<Mutex<AppState>>, config: &Arc<Mutex<RtunesCon
     let state2 = state.clone();
     std::thread::spawn(move || {
         while let Ok(ev) = rx.recv() {
-            if let ScanEvent::Done(tracks) = ev {
+            if let ScanEvent::Done(scanned) = ev {
                 let mut g = lock_shared(&state2);
-                let n = tracks.len();
-                g.library = tracks;
-                recompute_folder_counts(&mut g);
-                if let Some(id) = cur_id {
-                    if let Some((new_idx, _)) =
-                        g.library.iter().enumerate().find(|(_, t)| t.id == id)
-                    {
-                        g.player.current_index = Some(new_idx);
-                    } else {
-                        g.player.current_index = None;
+
+                // Build a set of IDs from the fresh scan for fast lookup.
+                let scanned_ids: std::collections::HashSet<String> =
+                    scanned.iter().map(|t| t.id.clone()).collect();
+
+                // Keep existing tracks that are still on disk (preserving user order),
+                // and collect their IDs so we know which scanned tracks are new.
+                let mut kept_ids: std::collections::HashSet<String> =
+                    std::collections::HashSet::new();
+                g.library.retain(|t| {
+                    let keep = scanned_ids.contains(&t.id);
+                    if keep {
+                        kept_ids.insert(t.id.clone());
+                    }
+                    keep
+                });
+
+                // Append newly discovered tracks (not already in the library).
+                for t in scanned {
+                    if !kept_ids.contains(&t.id) {
+                        g.library.push(t);
                     }
                 }
+
+                let n = g.library.len();
+                recompute_folder_counts(&mut g);
+
+                // current_index still points at the same slot since we only
+                // removed/appended — but validate it's still in range.
+                if let Some(ref id) = cur_id {
+                    if let Some(ci) = g.player.current_index {
+                        // Verify the track at current_index is still the same one.
+                        if g.library.get(ci).map(|t| &t.id) != Some(id) {
+                            // Track moved — relocate by ID.
+                            g.player.current_index = g
+                                .library
+                                .iter()
+                                .position(|t| &t.id == id);
+                        }
+                    }
+                }
+
+                // Clamp selected_track to new bounds.
+                if !g.library.is_empty() {
+                    g.selected_track = g.selected_track.min(g.library.len() - 1);
+                }
+
+                g.filtered_indices.clear();
+                if let Some(ref q) = g.search_query {
+                    if !q.is_empty() {
+                        let q_lower = q.to_lowercase();
+                        g.filtered_indices = g
+                            .library
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, t)| t.title.to_lowercase().contains(&q_lower))
+                            .map(|(i, _)| i)
+                            .collect();
+                    }
+                }
+
                 g.is_rescanning = false;
                 g.message = Some((
                     format!("Rescan complete. Found {n} tracks."),
@@ -577,15 +759,6 @@ fn dispatch_key(
     let mut app = lock_shared(state);
     let mode = app.input_mode;
 
-    // Global quit
-    if matches!(mode, InputMode::Normal)
-        && matches!(code, KeyCode::Char('q'))
-        && !mods.contains(KeyModifiers::CONTROL)
-    {
-        app.quit = true;
-        return Ok(());
-    }
-
     // F2 opens the Settings overlay from any mode.
     if matches!(code, KeyCode::F(2)) {
         let (ytdlp, ffmpeg, dl_dir) = {
@@ -703,12 +876,33 @@ fn dispatch_key(
                 app.input_mode = InputMode::Normal;
             }
             KeyCode::Enter => {
-                app.search_query = Some(app.input_buffer.clone());
-                app.input_mode = InputMode::Normal;
+                if shift {
+                    // Shift+Enter in search mode: enqueue selected result, stay in search.
+                    enqueue_play_next(&mut app);
+                } else {
+                    app.search_query = Some(app.input_buffer.clone());
+                    // Clamp selection to filtered results so navigation starts in bounds.
+                    let vl = visible_len(&app);
+                    if vl > 0 {
+                        app.selected_track = app.selected_track.min(vl - 1);
+                    } else {
+                        app.selected_track = 0;
+                    }
+                    app.input_mode = InputMode::Normal;
+                }
             }
             KeyCode::Backspace => {
                 app.input_buffer.pop();
                 recompute_filter(&mut app);
+            }
+            KeyCode::Up => {
+                app.selected_track = app.selected_track.saturating_sub(1);
+            }
+            KeyCode::Down => {
+                let vl = visible_len(&app);
+                if vl > 0 {
+                    app.selected_track = (app.selected_track + 1).min(vl - 1);
+                }
             }
             KeyCode::Char(c) => {
                 app.input_buffer.push(c);
@@ -923,7 +1117,8 @@ fn dispatch_key(
                         app.panel_focus = PanelFocus::Normal;
                     } else {
                         match app.panel_focus {
-                            PanelFocus::Normal => app.panel_focus = PanelFocus::TransportOnly,
+                            PanelFocus::Normal => app.panel_focus = PanelFocus::Queue,
+                            PanelFocus::Queue => app.panel_focus = PanelFocus::TransportOnly,
                             PanelFocus::TransportOnly => app.is_fullscreen = true,
                         }
                     }
@@ -951,7 +1146,13 @@ fn dispatch_key(
                         app.show_library_manager = true;
                         app.input_mode = InputMode::LibraryManager;
                     } else {
-                        seek_relative(&mut app, if shift { 30.0 } else { 5.0 });
+                        // Toggle library panel
+                        if app.panel_focus == PanelFocus::Normal {
+                            app.panel_focus = PanelFocus::TransportOnly;
+                        } else {
+                            app.panel_focus = PanelFocus::Normal;
+                            app.is_fullscreen = false;
+                        }
                     }
                 }
                 KeyCode::Char('L') => {
@@ -1036,16 +1237,71 @@ fn dispatch_key(
                     return Ok(());
                 }
                 KeyCode::Up | KeyCode::Char('k') => {
-                    app.selected_track = app.selected_track.saturating_sub(1);
+                    if app.panel_focus == PanelFocus::Queue {
+                        if shift {
+                            move_queue_up(&mut app);
+                        } else {
+                            app.selected_queue_track =
+                                app.selected_queue_track.saturating_sub(1);
+                        }
+                    } else if shift {
+                        move_track_up(&mut app);
+                    } else {
+                        app.selected_track = app.selected_track.saturating_sub(1);
+                    }
                 }
                 KeyCode::Down | KeyCode::Char('j') => {
-                    let vl = visible_len(&app);
-                    if vl > 0 {
-                        app.selected_track = (app.selected_track + 1).min(vl - 1);
+                    if app.panel_focus == PanelFocus::Queue {
+                        if shift {
+                            move_queue_down(&mut app);
+                        } else {
+                            let ql = app.play_next_queue.len();
+                            if ql > 0 {
+                                app.selected_queue_track =
+                                    (app.selected_queue_track + 1).min(ql - 1);
+                            }
+                        }
+                    } else if shift {
+                        move_track_down(&mut app);
+                    } else {
+                        let vl = visible_len(&app);
+                        if vl > 0 {
+                            app.selected_track = (app.selected_track + 1).min(vl - 1);
+                        }
                     }
                 }
                 KeyCode::Enter => {
-                    enter_play_selected(&mut app);
+                    if app.panel_focus == PanelFocus::Queue {
+                        if shift {
+                            enqueue_play_next(&mut app);
+                        } else {
+                            play_from_queue(&mut app);
+                        }
+                    } else if shift {
+                        enqueue_play_next(&mut app);
+                    } else {
+                        enter_play_selected(&mut app);
+                    }
+                }
+                KeyCode::Char('c') => {
+                    if app.panel_focus == PanelFocus::Queue {
+                        if shift {
+                            let count = app.play_next_queue.len();
+                            app.play_next_queue.clear();
+                            app.selected_queue_track = 0;
+                            set_toast(&mut app, format!("Cleared {count} queued tracks"));
+                        } else {
+                            remove_queue_track(&mut app);
+                        }
+                    }
+                }
+                KeyCode::Char('C') => {
+                    if app.panel_focus == PanelFocus::Queue {
+                        let count = app.play_next_queue.len();
+                        app.play_next_queue.clear();
+                        app.selected_queue_track = 0;
+                        set_toast(&mut app, format!("Cleared {count} queued tracks"));
+                    }
                 }
                 KeyCode::Char('/') => {
                     app.input_mode = InputMode::Search;
@@ -1120,6 +1376,15 @@ fn dispatch_key(
                 KeyCode::Char('a') => {
                     app.input_mode = InputMode::AddLibraryPath;
                     app.input_buffer.clear();
+                }
+                KeyCode::Char('q') => {
+                    // Toggle queue panel
+                    if app.panel_focus == PanelFocus::Queue {
+                        app.panel_focus = PanelFocus::Normal;
+                    } else {
+                        app.panel_focus = PanelFocus::Queue;
+                        app.is_fullscreen = false;
+                    }
                 }
                 _ => {}
             }
@@ -1274,6 +1539,10 @@ mod tests {
         assert!(!lock_shared(&app).is_fullscreen);
 
         let tab = Event::Key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        handle_event(&app, &theme_arc, cfg.theme.custom.as_ref(), &deps, &tab).unwrap();
+        assert_eq!(lock_shared(&app).panel_focus, PanelFocus::Queue);
+        assert!(!lock_shared(&app).is_fullscreen);
+
         handle_event(&app, &theme_arc, cfg.theme.custom.as_ref(), &deps, &tab).unwrap();
         assert_eq!(lock_shared(&app).panel_focus, PanelFocus::TransportOnly);
         assert!(!lock_shared(&app).is_fullscreen);

@@ -137,6 +137,7 @@ fn parse_download_percent(line: &str) -> Option<f32> {
 }
 
 fn parse_destination(line: &str) -> Option<PathBuf> {
+    // Direct "Destination:" patterns from yt-dlp.
     const PREFIXES: [&str; 2] = ["[ExtractAudio] Destination: ", "[download] Destination: "];
     for p in PREFIXES {
         if let Some(rest) = line.strip_prefix(p) {
@@ -146,7 +147,63 @@ fn parse_destination(line: &str) -> Option<PathBuf> {
             }
         }
     }
+
+    // "[Merger] Merging formats into \"<path>\""
+    if line.starts_with("[Merger] Merging formats into ") {
+        let rest = line.trim_start_matches("[Merger] Merging formats into ").trim();
+        let path = rest.trim_matches('"');
+        if !path.is_empty() {
+            return Some(PathBuf::from(path));
+        }
+    }
+
+    // "[ExtractAudio] Not converting audio <path>; file is already in target format ..."
+    if let Some(rest) = line.strip_prefix("[ExtractAudio] Not converting audio ") {
+        if let Some(semi) = rest.find(';') {
+            let path = rest[..semi].trim().trim_matches('"');
+            if !path.is_empty() {
+                return Some(PathBuf::from(path));
+            }
+        }
+    }
+
+    // "[download] <path> has already been downloaded"
+    if line.starts_with("[download] ") && line.contains(" has already been downloaded") {
+        let rest = line.strip_prefix("[download] ").unwrap_or("");
+        if let Some(idx) = rest.find(" has already been downloaded") {
+            let path = rest[..idx].trim().trim_matches('"');
+            if !path.is_empty() {
+                return Some(PathBuf::from(path));
+            }
+        }
+    }
+
     None
+}
+
+/// Fallback: find the newest audio file in `dir` modified after `since`.
+fn find_newest_audio_after(dir: &Path, since: std::time::SystemTime) -> Option<PathBuf> {
+    let entries = fs::read_dir(dir).ok()?;
+    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
+    for entry in entries.filter_map(|e| e.ok()) {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+        if !crate::library::is_audio_extension(ext) {
+            continue;
+        }
+        let modified = entry.metadata().ok().and_then(|m| m.modified().ok());
+        if let Some(mtime) = modified {
+            if mtime > since {
+                if best.as_ref().map_or(true, |(t, _)| mtime > *t) {
+                    best = Some((mtime, path));
+                }
+            }
+        }
+    }
+    best.map(|(_, p)| p)
 }
 
 pub struct YtDlpFetcher {
@@ -202,6 +259,8 @@ impl Fetcher for YtDlpFetcher {
 
         let ffmpeg_dir = ffmpeg_location_dir(&ffmpeg);
 
+        let start_time = std::time::SystemTime::now();
+
         let mut child = Command::new(&ytdlp)
             .arg("-x")
             .arg("--audio-format")
@@ -217,11 +276,23 @@ impl Fetcher for YtDlpFetcher {
             .spawn()
             .map_err(|e| RtunesError::Fetcher(format!("spawn yt-dlp: {e}")))?;
 
-        // yt-dlp writes --newline progress to stderr; drain stdout so the pipe never blocks.
+        // yt-dlp writes progress percentages to stderr with --newline, but status
+        // messages ([download] Destination, [ExtractAudio] Destination, etc.) go to
+        // stdout.  We must parse BOTH streams for destination paths.
         let stdout = child.stdout.take();
+        let stdout_tx = tx.clone();
+        let stdout_path = Arc::new(Mutex::new(None::<PathBuf>));
+        let stdout_path2 = stdout_path.clone();
         let _drain_out = std::thread::spawn(move || {
             if let Some(r) = stdout {
-                for _ in BufReader::new(r).lines().map_while(|l| l.ok()) {}
+                for line in BufReader::new(r).lines().map_while(|l| l.ok()) {
+                    if line.starts_with('[') {
+                        let _ = stdout_tx.send(FetchEvent::Stage(line.clone()));
+                    }
+                    if let Some(p) = parse_destination(&line) {
+                        *stdout_path2.lock().unwrap() = Some(p);
+                    }
+                }
             }
         });
 
@@ -250,6 +321,11 @@ impl Fetcher for YtDlpFetcher {
             .wait()
             .map_err(|e| RtunesError::Fetcher(e.to_string()))?;
         let _ = _drain_out.join();
+
+        // Merge: prefer stderr path (parsed last = final output), fall back to stdout path.
+        if last_path.is_none() {
+            last_path = stdout_path.lock().unwrap().take();
+        }
         let stderr_text = stderr_full;
         if !status.success() {
             let tail = stderr_text.chars().rev().take(800).collect::<String>();
@@ -266,17 +342,27 @@ impl Fetcher for YtDlpFetcher {
         let path = match last_path {
             Some(p) if p.exists() => p,
             Some(p) => {
-                let _ = tx.send(FetchEvent::Failed(format!(
-                    "expected output file missing: {}",
-                    p.display()
-                )));
-                return Ok(());
+                // Parsed path doesn't exist; try fallback scan of output dir.
+                if let Some(found) = find_newest_audio_after(&opts.output_dir, start_time) {
+                    found
+                } else {
+                    let _ = tx.send(FetchEvent::Failed(format!(
+                        "expected output file missing: {}",
+                        p.display()
+                    )));
+                    return Ok(());
+                }
             }
             None => {
-                let _ = tx.send(FetchEvent::Failed(
-                    "download finished but output path was not detected".into(),
-                ));
-                return Ok(());
+                // No path parsed from yt-dlp output; fall back to newest file in output dir.
+                if let Some(found) = find_newest_audio_after(&opts.output_dir, start_time) {
+                    found
+                } else {
+                    let _ = tx.send(FetchEvent::Failed(
+                        "download finished but output path was not detected".into(),
+                    ));
+                    return Ok(());
+                }
             }
         };
 

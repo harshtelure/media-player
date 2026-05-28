@@ -3,6 +3,7 @@
 //! [`AppState`] is the single source of truth for library contents, input mode, player
 //! fields, and overlay flags. It is normally wrapped in `Arc<Mutex<AppState>>`.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::Instant;
@@ -144,6 +145,8 @@ pub enum PanelFocus {
     /// Library pane (left) and visualizer pane (right); transport below.
     #[default]
     Normal,
+    /// Queue pane (left) showing play-next queue; visualizer (right).
+    Queue,
     /// Visualizer fills the body; transport remains.
     TransportOnly,
 }
@@ -253,6 +256,10 @@ pub struct AppState {
     pub deps_prompt: Option<Vec<MissingTool>>,
     /// URL + opts waiting to be submitted once deps are available.
     pub pending_fetch: Option<(Url, FetchOpts)>,
+    /// Queue of library indices to play next (Shift+Enter enqueues).
+    pub play_next_queue: VecDeque<usize>,
+    /// Selected row in the queue panel.
+    pub selected_queue_track: usize,
 }
 
 impl AppState {
@@ -316,6 +323,8 @@ impl AppState {
             quit: false,
             deps_prompt: None,
             pending_fetch: None,
+            play_next_queue: VecDeque::new(),
+            selected_queue_track: 0,
         }
     }
 }

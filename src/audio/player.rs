@@ -556,12 +556,18 @@ impl<B: AudioBackend> AudioPlayer<B> {
                     g.player.position_secs = pos;
                 }
                 RepeatMode::Off | RepeatMode::All => {
-                    let last = cur >= lib_len.saturating_sub(1);
-                    let next_idx = if shuffle {
+                    // Check the play-next queue first (Shift+Enter enqueues).
+                    let queued = {
+                        let mut g = lock_shared(&self.state);
+                        g.play_next_queue.pop_front()
+                    };
+                    let next_idx = if let Some(q) = queued {
+                        if q < lib_len { Some(q) } else { None }
+                    } else if shuffle {
                         next_shuffled(&mut self.rng_state, lib_len, Some(cur))
                     } else if repeat == RepeatMode::All {
                         Some((cur + 1) % lib_len)
-                    } else if last {
+                    } else if cur >= lib_len.saturating_sub(1) {
                         None
                     } else {
                         Some(cur + 1)
