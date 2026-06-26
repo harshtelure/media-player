@@ -562,7 +562,11 @@ impl<B: AudioBackend> AudioPlayer<B> {
                         g.play_next_queue.pop_front()
                     };
                     let next_idx = if let Some(q) = queued {
-                        if q < lib_len { Some(q) } else { None }
+                        if q < lib_len {
+                            Some(q)
+                        } else {
+                            None
+                        }
                     } else if shuffle {
                         next_shuffled(&mut self.rng_state, lib_len, Some(cur))
                     } else if repeat == RepeatMode::All {

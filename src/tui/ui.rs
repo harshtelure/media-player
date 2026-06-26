@@ -441,10 +441,7 @@ pub fn draw_frame(
 
     let chunks = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Min(5),
-            Constraint::Length(5),
-        ])
+        .constraints([Constraint::Min(5), Constraint::Length(5)])
         .split(inner_full);
 
     let body = chunks[0];
@@ -480,7 +477,13 @@ pub fn draw_frame(
         }
     }
 
-    render_transport_card(f, transport_area, snap, &mut scratch.controls_spans, &mut scratch.progress_spans);
+    render_transport_card(
+        f,
+        transport_area,
+        snap,
+        &mut scratch.controls_spans,
+        &mut scratch.progress_spans,
+    );
 
     if snap.show_help {
         render_help(f, full, &snap.theme);
@@ -518,14 +521,17 @@ fn render_visualizer_card(
     let pri = parse_hex(&snap.theme.primary);
     let txt = parse_hex(&snap.theme.text);
     let dim = parse_hex(&snap.theme.text_dim);
-    let acc = parse_hex(&snap.theme.accent);
+    let _acc = parse_hex(&snap.theme.accent);
     let viz_name = snap.visualizer_mode.to_string();
 
     // Build bottom-right status: Theme · Vol · Shuf · Rep · Queue
     let vol_str = if snap.muted {
         "Muted".to_string()
     } else {
-        format!("{}%", (snap.volume * 100.0).round().clamp(0.0, 100.0) as i32)
+        format!(
+            "{}%",
+            (snap.volume * 100.0).round().clamp(0.0, 100.0) as i32
+        )
     };
     let shuf_str = if snap.shuffle { "Shuffle" } else { "─" };
     let rep_str = match snap.repeat {
@@ -548,15 +554,14 @@ fn render_visualizer_card(
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(pri))
         .title(format!(" {viz_name} "))
-        .title_style(
-            Style::default()
-                .fg(txt)
-                .bg(bg)
-                .add_modifier(Modifier::BOLD),
+        .title_style(Style::default().fg(txt).bg(bg).add_modifier(Modifier::BOLD))
+        .title_bottom(
+            Line::from(vec![Span::styled(
+                bottom_info,
+                Style::default().fg(dim).bg(bg),
+            )])
+            .alignment(Alignment::Right),
         )
-        .title_bottom(Line::from(vec![
-            Span::styled(bottom_info, Style::default().fg(dim).bg(bg)),
-        ]).alignment(Alignment::Right))
         .style(Style::default().bg(bg));
     let inner = border.inner(area);
     f.render_widget(border, area);
@@ -726,10 +731,13 @@ fn render_library_card(
                 .bg(surf)
                 .add_modifier(Modifier::BOLD),
         )
-        .title_bottom(Line::from(format!(
-            " Total: {} ",
-            fmt_duration(snap.library_total_duration_secs as f64)
-        )).alignment(Alignment::Right))
+        .title_bottom(
+            Line::from(format!(
+                " Total: {} ",
+                fmt_duration(snap.library_total_duration_secs as f64)
+            ))
+            .alignment(Alignment::Right),
+        )
         .style(Style::default().bg(surf));
     let inner = border.inner(card);
     f.render_widget(border, card);
@@ -917,12 +925,13 @@ fn render_queue_card(
         let dur_pad = format!("{:>width$}", row.duration_str, width = dur_w);
         let row_bg = if row.is_selected { hi_sel_bg } else { surf };
 
-        let mut line_spans: Vec<Span> = vec![
-            Span::styled(
-                format!("{:>width$} ", row.pos_str, width = pos_w),
-                Style::default().fg(pri).bg(row_bg).add_modifier(Modifier::BOLD),
-            ),
-        ];
+        let mut line_spans: Vec<Span> = vec![Span::styled(
+            format!("{:>width$} ", row.pos_str, width = pos_w),
+            Style::default()
+                .fg(pri)
+                .bg(row_bg)
+                .add_modifier(Modifier::BOLD),
+        )];
         let title_style = if row.is_selected {
             Style::default()
                 .fg(txt)
@@ -1760,15 +1769,11 @@ mod tests {
         full: ratatui::layout::Rect,
     ) -> (ratatui::layout::Rect, ratatui::layout::Rect) {
         // Outer border
-        let outer = Block::bordered()
-            .border_type(BorderType::Rounded);
+        let outer = Block::bordered().border_type(BorderType::Rounded);
         let inner_full = outer.inner(full);
         let chunks = Layout::default()
             .direction(Direction::Vertical)
-            .constraints([
-                Constraint::Min(5),
-                Constraint::Length(5),
-            ])
+            .constraints([Constraint::Min(5), Constraint::Length(5)])
             .split(inner_full);
         (chunks[0], chunks[1])
     }

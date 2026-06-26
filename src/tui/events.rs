@@ -505,10 +505,7 @@ pub fn trigger_rescan(state: &Arc<Mutex<AppState>>, config: &Arc<Mutex<RtunesCon
                         // Verify the track at current_index is still the same one.
                         if g.library.get(ci).map(|t| &t.id) != Some(id) {
                             // Track moved — relocate by ID.
-                            g.player.current_index = g
-                                .library
-                                .iter()
-                                .position(|t| &t.id == id);
+                            g.player.current_index = g.library.iter().position(|t| &t.id == id);
                         }
                     }
                 }
@@ -1241,8 +1238,7 @@ fn dispatch_key(
                         if shift {
                             move_queue_up(&mut app);
                         } else {
-                            app.selected_queue_track =
-                                app.selected_queue_track.saturating_sub(1);
+                            app.selected_queue_track = app.selected_queue_track.saturating_sub(1);
                         }
                     } else if shift {
                         move_track_up(&mut app);
@@ -1283,25 +1279,21 @@ fn dispatch_key(
                         enter_play_selected(&mut app);
                     }
                 }
-                KeyCode::Char('c') => {
-                    if app.panel_focus == PanelFocus::Queue {
-                        if shift {
-                            let count = app.play_next_queue.len();
-                            app.play_next_queue.clear();
-                            app.selected_queue_track = 0;
-                            set_toast(&mut app, format!("Cleared {count} queued tracks"));
-                        } else {
-                            remove_queue_track(&mut app);
-                        }
-                    }
-                }
-                KeyCode::Char('C') => {
-                    if app.panel_focus == PanelFocus::Queue {
+                KeyCode::Char('c') if app.panel_focus == PanelFocus::Queue => {
+                    if shift {
                         let count = app.play_next_queue.len();
                         app.play_next_queue.clear();
                         app.selected_queue_track = 0;
                         set_toast(&mut app, format!("Cleared {count} queued tracks"));
+                    } else {
+                        remove_queue_track(&mut app);
                     }
+                }
+                KeyCode::Char('C') if app.panel_focus == PanelFocus::Queue => {
+                    let count = app.play_next_queue.len();
+                    app.play_next_queue.clear();
+                    app.selected_queue_track = 0;
+                    set_toast(&mut app, format!("Cleared {count} queued tracks"));
                 }
                 KeyCode::Char('/') => {
                     app.input_mode = InputMode::Search;

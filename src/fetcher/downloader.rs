@@ -150,7 +150,9 @@ fn parse_destination(line: &str) -> Option<PathBuf> {
 
     // "[Merger] Merging formats into \"<path>\""
     if line.starts_with("[Merger] Merging formats into ") {
-        let rest = line.trim_start_matches("[Merger] Merging formats into ").trim();
+        let rest = line
+            .trim_start_matches("[Merger] Merging formats into ")
+            .trim();
         let path = rest.trim_matches('"');
         if !path.is_empty() {
             return Some(PathBuf::from(path));
@@ -196,10 +198,8 @@ fn find_newest_audio_after(dir: &Path, since: std::time::SystemTime) -> Option<P
         }
         let modified = entry.metadata().ok().and_then(|m| m.modified().ok());
         if let Some(mtime) = modified {
-            if mtime > since {
-                if best.as_ref().map_or(true, |(t, _)| mtime > *t) {
-                    best = Some((mtime, path));
-                }
+            if mtime > since && best.as_ref().is_none_or(|(t, _)| mtime > *t) {
+                best = Some((mtime, path));
             }
         }
     }

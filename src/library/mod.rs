@@ -6,4 +6,6 @@
 
 pub mod scanner;
 
-pub use scanner::{is_audio_extension, is_scanning, scan_async, scan_config_paths, scan_paths, ScanEvent};
+pub use scanner::{
+    is_audio_extension, is_scanning, scan_async, scan_config_paths, scan_paths, ScanEvent,
+};
